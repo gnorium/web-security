@@ -30,13 +30,17 @@ public struct PasswordHasher: Sendable {
   /// Hash with a caller-supplied salt; used by the interop tests to reproduce reference PHC strings.
   func hash(_ password: String, salt: [UInt8]) throws -> String {
     let saltData = Data(salt)
+    let mem = parameters.memoryUsage.multipliedReportingOverflow(by: 1024)
+    guard !mem.overflow, parameters.memoryUsage >= 8 else {
+      throw NSError(domain: "PasswordHasher", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid Argon2id parameters"])
+    }
 
     let key = try KDF.Argon2id.deriveKey(
       from: Data(password.utf8),
       salt: saltData,
       outputByteCount: 32,
       iterations: parameters.iterations,
-      memoryByteCount: parameters.memoryUsage * 1024,
+      memoryByteCount: mem.partialValue,
       parallelism: parameters.parallelism
     )
 
@@ -51,44 +55,55 @@ public struct PasswordHasher: Sendable {
 
   /// Verify a password against a stored PHC-formatted hash.
   public func verify(_ password: String, against storedHash: String) -> Bool {
-    let parts = storedHash.split(separator: "$")
-    // Format: $argon2id$v=...$m=...,t=...,p=...$salt$hash
+    let parts = storedHash.split(separator: "$", omittingEmptySubsequences: false)
+    // Format: $argon2id$v=19$m=...,t=...,p=...$salt$hash (leading '$' yields parts[0] == "")
     // Only version 0x13 (19) is implemented by the core.
-    guard parts.count == 5, parts[0] == "argon2id", parts[1] == "v=19" else {
+    guard parts.count == 6, parts[0].isEmpty, parts[1] == "argon2id", parts[2] == "v=19" else {
       return false
     }
 
-    let paramsPart = parts[2]
-    let paramsSubParts = paramsPart.split(separator: ",")
+    let paramsPart = parts[3]
+    let paramsSubParts = paramsPart.split(separator: ",", omittingEmptySubsequences: false)
+    guard paramsSubParts.count == 3 else { return false }
     var m: Int?
     var t: Int?
     var p: Int?
 
     for subPart in paramsSubParts {
-      let kv = subPart.split(separator: "=")
-      if kv.count == 2 {
-        if kv[0] == "m" {
-          m = Int(kv[1])
-        } else if kv[0] == "t" {
-          t = Int(kv[1])
-        } else if kv[0] == "p" {
-          p = Int(kv[1])
-        }
+      let kv = subPart.split(separator: "=", omittingEmptySubsequences: false)
+      guard kv.count == 2 else { return false }
+      if kv[0] == "m", m == nil {
+        m = Int(kv[1])
+      } else if kv[0] == "t", t == nil {
+        t = Int(kv[1])
+      } else if kv[0] == "p", p == nil {
+        p = Int(kv[1])
+      } else {
+        return false
       }
     }
 
-    guard let memoryUsage = m, let iterations = t, let parallelism = p else {
+    guard let memoryUsage = m, let iterations = t, let parallelism = p,
+      parallelism >= 1, parallelism <= 64,
+      iterations >= 1, iterations <= 100,
+      memoryUsage >= 8 * parallelism, memoryUsage <= 1_048_576
+    else {
       return false
     }
+    let memBytes = memoryUsage.multipliedReportingOverflow(by: 1024)
+    guard !memBytes.overflow else { return false }
 
     func decodeBase64(_ base64: String) -> Data? {
+      guard !base64.isEmpty else { return nil }
       var s = base64
       while s.count % 4 != 0 { s += "=" }
       return Data(base64Encoded: s)
     }
 
-    guard let saltData = decodeBase64(String(parts[3])),
-      let expectedHashData = decodeBase64(String(parts[4]))
+    guard let saltData = decodeBase64(String(parts[4])),
+      let expectedHashData = decodeBase64(String(parts[5])),
+      saltData.count >= 8, saltData.count <= 1024,
+      expectedHashData.count >= 4, expectedHashData.count <= 1024
     else {
       return false
     }
@@ -99,7 +114,7 @@ public struct PasswordHasher: Sendable {
         salt: saltData,
         outputByteCount: expectedHashData.count,
         iterations: iterations,
-        memoryByteCount: memoryUsage * 1024,
+        memoryByteCount: memBytes.partialValue,
         parallelism: parallelism
       )
 

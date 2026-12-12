@@ -7,6 +7,7 @@ import Foundation
 
 internal enum Argon2NativeImplementation {
   enum Variant: Int, Sendable { case d = 0, i = 1, id = 2 }
+  enum ParameterError: Error, Sendable { case invalidParameters }
 
   /// Words per 1 KiB block.
   static let blockWords = 128
@@ -23,11 +24,36 @@ internal enum Argon2NativeImplementation {
     password: P, salt: S, iterations: Int, memoryBytes: Int, parallelism: Int, outputLength: Int,
     variant: Variant, secret: Data? = nil, associatedData: Data? = nil
   ) throws -> Data {
+    // RFC 9106 §3.1 parameter bounds, plus allocation-overflow guards.
+    let secretData = secret ?? Data()
+    let adData = associatedData ?? Data()
+    guard parallelism >= 1, parallelism <= 0x00FF_FFFF,
+      iterations >= 1, iterations <= Int(UInt32.max),
+      outputLength >= 4, outputLength <= Int(UInt32.max),
+      memoryBytes >= 0,
+      password.count <= Int(UInt32.max),
+      salt.count <= Int(UInt32.max),
+      secretData.count <= Int(UInt32.max),
+      adData.count <= Int(UInt32.max)
+    else { throw ParameterError.invalidParameters }
+
     let m = memoryBytes / 1024
     let p = parallelism
     let t = iterations
-    let m_prime = 4 * p * (m / (4 * p))
+    let minBlocks = p.multipliedReportingOverflow(by: 8)
+    let fourP = p.multipliedReportingOverflow(by: 4)
+    guard !minBlocks.overflow, !fourP.overflow,
+      m <= Int(UInt32.max), m >= minBlocks.partialValue
+    else { throw ParameterError.invalidParameters }
+
+    let m_prime = fourP.partialValue * (m / fourP.partialValue)
     let q = m_prime / p
+    guard q >= 8 else { throw ParameterError.invalidParameters }
+    let laneWords = p.multipliedReportingOverflow(by: q)
+    let totalWords = laneWords.partialValue.multipliedReportingOverflow(by: blockWords)
+    guard !laneWords.overflow, !totalWords.overflow, totalWords.partialValue > 0 else {
+      throw ParameterError.invalidParameters
+    }
 
     var h0Input = Data()
     h0Input.append(contentsOf: withUnsafeBytes(of: UInt32(p).littleEndian) { Data($0) })
@@ -45,8 +71,8 @@ internal enum Argon2NativeImplementation {
 
     appendData(password)
     appendData(salt)
-    appendData(secret ?? Data())
-    appendData(associatedData ?? Data())
+    appendData(secretData)
+    appendData(adData)
 
     let h0 = Blake2b.hash(data: h0Input, outLength: 64)
     let memory = Memory(lanes: p, laneLength: q)

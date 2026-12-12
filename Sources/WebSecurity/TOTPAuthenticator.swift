@@ -20,21 +20,32 @@ public struct TOTPAuthenticator: Sendable {
     return base32Encode(bytes)
   }
 
+  private static let otpAuthComponentAllowed = CharacterSet(
+    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+  )
+
   /// Generate a TOTP code for the current time.
   public func generateCode(secret: String) throws -> String {
-    let timeCounter = Int(Date().timeIntervalSince1970 / timeStep)
+    guard timeStep > 0, timeStep.isFinite else { throw TOTPError.invalidConfiguration }
+    let timeCounter = Int(floor(Date().timeIntervalSince1970 / timeStep))
     return try generateCode(secret: secret, counter: timeCounter)
   }
 
   /// Verify a TOTP code with time window tolerance.
   public func verifyCode(_ code: String, secret: String, window: Int = 1) -> Bool {
-    let currentCounter = Int(Date().timeIntervalSince1970 / timeStep)
+    guard window >= 0, timeStep > 0, timeStep.isFinite else { return false }
+    let currentCounter = Int(floor(Date().timeIntervalSince1970 / timeStep))
+    let candidateBytes = Array(code.utf8)
     for offset in -window...window {
       let counter = currentCounter + offset
-      if let generatedCode = try? generateCode(secret: secret, counter: counter),
-        generatedCode == code
-      {
-        return true
+      guard counter >= 0,
+        let generatedCode = try? generateCode(secret: secret, counter: counter)
+      else { continue }
+      let expectedBytes = Array(generatedCode.utf8)
+      if expectedBytes.count == candidateBytes.count {
+        var diff: UInt8 = 0
+        for i in expectedBytes.indices { diff |= expectedBytes[i] ^ candidateBytes[i] }
+        if diff == 0 { return true }
       }
     }
     return false
@@ -46,30 +57,48 @@ public struct TOTPAuthenticator: Sendable {
     accountName: String,
     issuer: String
   ) -> String {
-    let encodedIssuer =
-      issuer.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? issuer
-    let encodedAccount =
-      accountName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? accountName
+    func encodeComponent(_ raw: String) -> String {
+      raw.addingPercentEncoding(withAllowedCharacters: Self.otpAuthComponentAllowed) ?? ""
+    }
+    let encodedIssuer = encodeComponent(issuer)
+    let encodedAccount = encodeComponent(accountName)
+    let encodedSecret = encodeComponent(secret)
+    let encodedAlgorithm = encodeComponent(algorithm.uppercased())
+    let period = max(1, Int(timeStep.isFinite ? timeStep : 30))
     return
-      "otpauth://totp/\(encodedIssuer):\(encodedAccount)?secret=\(secret)&issuer=\(encodedIssuer)&algorithm=\(algorithm)&digits=\(digits)&period=\(Int(timeStep))"
+      "otpauth://totp/\(encodedIssuer):\(encodedAccount)?secret=\(encodedSecret)&issuer=\(encodedIssuer)&algorithm=\(encodedAlgorithm)&digits=\(digits)&period=\(period)"
   }
 
   // MARK: - Internal Implementation
 
   private func generateCode(secret: String, counter: Int) throws -> String {
+    guard digits >= 1, digits <= 9, counter >= 0 else {
+      throw TOTPError.invalidConfiguration
+    }
     guard let secretData = base32Decode(secret) else {
       throw TOTPError.invalidSecret
     }
     var counterValue = UInt64(counter).bigEndian
     let counterBytes = withUnsafeBytes(of: &counterValue) { Array($0) }
     let key = SymmetricKey(data: secretData)
-    let hmac = HMAC<Insecure.SHA1>.authenticationCode(for: counterBytes, using: key)
-    let hmacBytes = Array(hmac)
+    let hmacBytes: [UInt8]
+    switch algorithm.uppercased() {
+    case "SHA1":
+      hmacBytes = Array(HMAC<Insecure.SHA1>.authenticationCode(for: counterBytes, using: key))
+    case "SHA256":
+      hmacBytes = Array(HMAC<SHA256>.authenticationCode(for: counterBytes, using: key))
+    case "SHA512":
+      hmacBytes = Array(HMAC<SHA512>.authenticationCode(for: counterBytes, using: key))
+    default:
+      throw TOTPError.unsupportedAlgorithm
+    }
     let offset = Int(hmacBytes[hmacBytes.count - 1] & 0x0f)
     let truncatedHash =
       ((UInt32(hmacBytes[offset]) & 0x7f) << 24 | (UInt32(hmacBytes[offset + 1]) & 0xff) << 16
         | (UInt32(hmacBytes[offset + 2]) & 0xff) << 8 | (UInt32(hmacBytes[offset + 3]) & 0xff))
-    let code = truncatedHash % UInt32(pow(10.0, Double(digits)))
+    var modulus: UInt32 = 1
+    for _ in 0..<digits { modulus *= 10 }
+    let code = truncatedHash % modulus
     return String(format: "%0\(digits)d", code)
   }
 
@@ -96,7 +125,9 @@ public struct TOTPAuthenticator: Sendable {
 
   private func base32Decode(_ string: String) -> Data? {
     let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-    let normalized = string.uppercased().replacingOccurrences(of: " ", with: "")
+    var normalized = string.uppercased().replacingOccurrences(of: " ", with: "")
+    while normalized.hasSuffix("=") { normalized.removeLast() }
+    guard !normalized.isEmpty else { return nil }
     var bits = 0
     var value = 0
     var data = Data()
@@ -109,6 +140,7 @@ public struct TOTPAuthenticator: Sendable {
         bits -= 8
       }
     }
+    guard !data.isEmpty else { return nil }
     return data
   }
 
@@ -139,4 +171,6 @@ public struct TOTPAuthenticator: Sendable {
 public enum TOTPError: Error {
   case invalidSecret
   case invalidCode
+  case invalidConfiguration
+  case unsupportedAlgorithm
 }
