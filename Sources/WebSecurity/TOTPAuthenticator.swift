@@ -24,11 +24,17 @@ public struct TOTPAuthenticator: Sendable {
     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
   )
 
+  private func timeCounter(at date: Date) -> Int64? {
+    guard timeStep > 0, timeStep.isFinite else { return nil }
+    let raw = floor(date.timeIntervalSince1970 / timeStep)
+    guard raw.isFinite, raw >= 0, raw < Double(Int64.max) else { return nil }
+    return Int64(raw)
+  }
+
   /// Generate a TOTP code for the current time.
   public func generateCode(secret: String, at date: Date = Date()) throws -> String {
-    guard timeStep > 0, timeStep.isFinite else { throw TOTPError.invalidConfiguration }
-    let timeCounter = Int64(floor(date.timeIntervalSince1970 / timeStep))
-    return try generateCode(secret: secret, counter: timeCounter)
+    guard let counter = timeCounter(at: date) else { throw TOTPError.invalidConfiguration }
+    return try generateCode(secret: secret, counter: counter)
   }
 
   /// Verify a TOTP code with time window tolerance, returning the matched 30s
@@ -37,22 +43,22 @@ public struct TOTPAuthenticator: Sendable {
   public func verifyCodeStep(
     _ code: String, secret: String, window: Int = 1, at date: Date = Date()
   ) -> Int64? {
-    guard window >= 0, timeStep > 0, timeStep.isFinite else { return nil }
-    let currentCounter = Int64(floor(date.timeIntervalSince1970 / timeStep))
+    guard window >= 0, let currentCounter = timeCounter(at: date) else { return nil }
     let candidateBytes = Array(code.utf8)
+    var matchedCounter: Int64? = nil
     for offset in -window...window {
-      let counter = currentCounter + Int64(offset)
-      guard counter >= 0,
+      let (counter, overflowed) = currentCounter.addingReportingOverflow(Int64(offset))
+      guard !overflowed, counter >= 0,
         let generatedCode = try? generateCode(secret: secret, counter: counter)
       else { continue }
       let expectedBytes = Array(generatedCode.utf8)
       if expectedBytes.count == candidateBytes.count {
         var diff: UInt8 = 0
         for i in expectedBytes.indices { diff |= expectedBytes[i] ^ candidateBytes[i] }
-        if diff == 0 { return counter }
+        if diff == 0 && matchedCounter == nil { matchedCounter = counter }
       }
     }
-    return nil
+    return matchedCounter
   }
 
   /// Verify a TOTP code with time window tolerance.
