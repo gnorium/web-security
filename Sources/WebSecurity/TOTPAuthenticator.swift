@@ -25,19 +25,23 @@ public struct TOTPAuthenticator: Sendable {
   )
 
   /// Generate a TOTP code for the current time.
-  public func generateCode(secret: String) throws -> String {
+  public func generateCode(secret: String, at date: Date = Date()) throws -> String {
     guard timeStep > 0, timeStep.isFinite else { throw TOTPError.invalidConfiguration }
-    let timeCounter = Int(floor(Date().timeIntervalSince1970 / timeStep))
+    let timeCounter = Int64(floor(date.timeIntervalSince1970 / timeStep))
     return try generateCode(secret: secret, counter: timeCounter)
   }
 
-  /// Verify a TOTP code with time window tolerance.
-  public func verifyCode(_ code: String, secret: String, window: Int = 1) -> Bool {
-    guard window >= 0, timeStep > 0, timeStep.isFinite else { return false }
-    let currentCounter = Int(floor(Date().timeIntervalSince1970 / timeStep))
+  /// Verify a TOTP code with time window tolerance, returning the matched 30s
+  /// counter step on success so callers can enforce RFC 6238 §5.2 monotonic
+  /// single-use replay rejection across step boundaries.
+  public func verifyCodeStep(
+    _ code: String, secret: String, window: Int = 1, at date: Date = Date()
+  ) -> Int64? {
+    guard window >= 0, timeStep > 0, timeStep.isFinite else { return nil }
+    let currentCounter = Int64(floor(date.timeIntervalSince1970 / timeStep))
     let candidateBytes = Array(code.utf8)
     for offset in -window...window {
-      let counter = currentCounter + offset
+      let counter = currentCounter + Int64(offset)
       guard counter >= 0,
         let generatedCode = try? generateCode(secret: secret, counter: counter)
       else { continue }
@@ -45,10 +49,15 @@ public struct TOTPAuthenticator: Sendable {
       if expectedBytes.count == candidateBytes.count {
         var diff: UInt8 = 0
         for i in expectedBytes.indices { diff |= expectedBytes[i] ^ candidateBytes[i] }
-        if diff == 0 { return true }
+        if diff == 0 { return counter }
       }
     }
-    return false
+    return nil
+  }
+
+  /// Verify a TOTP code with time window tolerance.
+  public func verifyCode(_ code: String, secret: String, window: Int = 1) -> Bool {
+    verifyCodeStep(code, secret: secret, window: window) != nil
   }
 
   /// Generate otpauth:// URL for QR code setup.
@@ -71,7 +80,7 @@ public struct TOTPAuthenticator: Sendable {
 
   // MARK: - Internal Implementation
 
-  private func generateCode(secret: String, counter: Int) throws -> String {
+  private func generateCode(secret: String, counter: Int64) throws -> String {
     guard digits >= 1, digits <= 9, counter >= 0 else {
       throw TOTPError.invalidConfiguration
     }
