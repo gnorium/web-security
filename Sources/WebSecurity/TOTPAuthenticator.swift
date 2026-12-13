@@ -79,7 +79,12 @@ public struct TOTPAuthenticator: Sendable {
     let encodedAccount = encodeComponent(accountName)
     let encodedSecret = encodeComponent(secret)
     let encodedAlgorithm = encodeComponent(algorithm.uppercased())
-    let period = max(1, Int(timeStep.isFinite ? timeStep : 30))
+    let period: Int
+    if timeStep.isFinite && timeStep >= 1 && timeStep <= Double(Int.max) {
+      period = Int(timeStep)
+    } else {
+      period = 30
+    }
     return
       "otpauth://totp/\(encodedIssuer):\(encodedAccount)?secret=\(encodedSecret)&issuer=\(encodedIssuer)&algorithm=\(encodedAlgorithm)&digits=\(digits)&period=\(period)"
   }
@@ -167,6 +172,7 @@ public struct TOTPAuthenticator: Sendable {
   /// - Parameter count: Number of recovery codes to generate (default 8).
   /// - Returns: Array of recovery codes (e.g., "XXXX-XXXX").
   public func generateRecoveryCodes(count: Int = 8) -> [String] {
+    guard count > 0 else { return [] }
     let chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  // Exclude ambiguous chars (0, O, 1, I)
     var codes: [String] = []
     for _ in 0..<count {

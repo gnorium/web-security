@@ -56,6 +56,11 @@ internal enum Argon2NativeImplementation {
     }
 
     var h0Input = Data()
+    defer {
+      h0Input.withUnsafeMutableBytes { buf in
+        _ = buf.initializeMemory(as: UInt8.self, repeating: 0)
+      }
+    }
     h0Input.append(contentsOf: withUnsafeBytes(of: UInt32(p).littleEndian) { Data($0) })
     h0Input.append(contentsOf: withUnsafeBytes(of: UInt32(outputLength).littleEndian) { Data($0) })
     h0Input.append(contentsOf: withUnsafeBytes(of: UInt32(m).littleEndian) { Data($0) })
@@ -107,11 +112,21 @@ internal enum Argon2NativeImplementation {
     }
 
     var finalBlock = [UInt64](repeating: 0, count: blockWords)
+    defer {
+      finalBlock.withUnsafeMutableBufferPointer { buf in
+        buf.initialize(repeating: 0)
+      }
+    }
     for lane in 0..<p {
       let last = memory.block(lane: lane, column: q - 1)
       for i in 0..<blockWords { finalBlock[i] ^= last[i] }
     }
     var finalBytes = Data(capacity: 1024)
+    defer {
+      finalBytes.withUnsafeMutableBytes { buf in
+        _ = buf.initializeMemory(as: UInt8.self, repeating: 0)
+      }
+    }
     for word in finalBlock {
       withUnsafeBytes(of: word.littleEndian) { finalBytes.append(contentsOf: $0) }
     }
@@ -128,9 +143,11 @@ internal enum Argon2NativeImplementation {
   private struct Memory: @unchecked Sendable {
     let words: UnsafeMutablePointer<UInt64>
     let laneLength: Int
+    let count: Int
 
     init(lanes: Int, laneLength: Int) {
       let count = lanes * laneLength * Argon2NativeImplementation.blockWords
+      self.count = count
       words = UnsafeMutablePointer<UInt64>.allocate(capacity: count)
       words.initialize(repeating: 0, count: count)
       self.laneLength = laneLength
@@ -140,7 +157,10 @@ internal enum Argon2NativeImplementation {
       words + (lane &* laneLength &+ column) &* Argon2NativeImplementation.blockWords
     }
 
-    func deallocate() { words.deallocate() }
+    func deallocate() {
+      words.update(repeating: 0, count: count)
+      words.deallocate()
+    }
   }
 
   /// The fixed shape of one hash, shared by every segment fill.
@@ -175,7 +195,10 @@ internal enum Argon2NativeImplementation {
     // intermediate G(0, input).
     let scratch = UnsafeMutablePointer<UInt64>.allocate(capacity: 5 * blockWords)
     scratch.initialize(repeating: 0, count: 5 * blockWords)
-    defer { scratch.deallocate() }
+    defer {
+      scratch.update(repeating: 0, count: 5 * blockWords)
+      scratch.deallocate()
+    }
     let temporary = scratch
     let addressInput = scratch + blockWords
     let addresses = scratch + 2 * blockWords
