@@ -94,7 +94,16 @@ public struct PasswordHasher: Sendable {
     guard !memBytes.overflow else { return false }
 
     func decodeBase64(_ base64: String) -> Data? {
-      guard !base64.isEmpty else { return nil }
+      // PHC strings carry strictly unpadded standard Base64 without whitespace.
+      guard !base64.isEmpty, base64.count % 4 != 1 else { return nil }
+      for byte in base64.utf8 {
+        let valid =
+          (byte >= 65 && byte <= 90)      // A-Z
+          || (byte >= 97 && byte <= 122)  // a-z
+          || (byte >= 48 && byte <= 57)   // 0-9
+          || byte == 43 || byte == 47     // + /
+        if !valid { return nil }
+      }
       var s = base64
       while s.count % 4 != 0 { s += "=" }
       return Data(base64Encoded: s)

@@ -134,4 +134,15 @@ final class Argon2InteropTests: XCTestCase {
           "$argon2id$v=16$m=1024,t=1,p=1$c29tZXNhbHRzb21lc2FsdA$gVsUT0yLjLzyTv/P1z3klZCUNuVm1KaPuMEegTbwyjE"
       ))
   }
+
+  func testRejectsNonKiBMemoryByteCount() {
+    XCTAssertThrowsError(
+      try KDF.Argon2id.deriveKey(
+        from: Data("password".utf8),
+        salt: Data("somesaltsomesalt".utf8),
+        outputByteCount: 32,
+        iterations: 1,
+        memoryByteCount: 8 * 1024 + 1,
+        parallelism: 1))
+  }
 }

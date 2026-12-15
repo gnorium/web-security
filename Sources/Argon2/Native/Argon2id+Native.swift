@@ -30,7 +30,7 @@ internal enum Argon2NativeImplementation {
     guard parallelism >= 1, parallelism <= 0x00FF_FFFF,
       iterations >= 1, iterations <= Int(UInt32.max),
       outputLength >= 4, outputLength <= Int(UInt32.max),
-      memoryBytes >= 0,
+      memoryBytes >= 0, memoryBytes % 1024 == 0,
       password.count <= Int(UInt32.max),
       salt.count <= Int(UInt32.max),
       secretData.count <= Int(UInt32.max),
@@ -79,13 +79,23 @@ internal enum Argon2NativeImplementation {
     appendData(secretData)
     appendData(adData)
 
-    let h0 = Blake2b.hash(data: h0Input, outLength: 64)
+    var h0 = Blake2b.hash(data: h0Input, outLength: 64)
+    defer {
+      h0.withUnsafeMutableBytes { buf in
+        _ = buf.initializeMemory(as: UInt8.self, repeating: 0)
+      }
+    }
     let memory = Memory(lanes: p, laneLength: q)
     defer { memory.deallocate() }
 
     for lane in 0..<p {
       for j in 0..<2 {
         var input = Data(h0)
+        defer {
+          input.withUnsafeMutableBytes { buf in
+            _ = buf.initializeMemory(as: UInt8.self, repeating: 0)
+          }
+        }
         input.append(contentsOf: withUnsafeBytes(of: UInt32(j).littleEndian) { Data($0) })
         input.append(contentsOf: withUnsafeBytes(of: UInt32(lane).littleEndian) { Data($0) })
         load(hPrime(data: input, length: 1024), into: memory.block(lane: lane, column: j))

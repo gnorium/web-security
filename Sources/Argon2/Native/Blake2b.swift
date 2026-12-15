@@ -25,13 +25,22 @@ internal enum Blake2b {
 
   static func hash<D: DataProtocol>(data: D, outLength: Int) -> Data {
     var h = iv
+    defer {
+      h.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
+    }
     h[0] ^= UInt64(0x0101_0000) ^ UInt64(outLength)
-    let buffer = [UInt8](data)
+    var buffer = [UInt8](data)
+    defer {
+      buffer.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
+    }
     let blockCount = buffer.count == 0 ? 1 : (buffer.count + blockBytes - 1) / blockBytes
     var t: UInt64 = 0
+    var block = [UInt64](repeating: 0, count: 16)
+    defer {
+      block.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
+    }
     for i in 0..<blockCount {
       let isLast = i == blockCount - 1
-      var block = [UInt64](repeating: 0, count: 16)
       let start = i * blockBytes
       let end = min(start + blockBytes, buffer.count)
       let len = end - start
@@ -60,6 +69,9 @@ internal enum Blake2b {
 
   private static func compress(h: inout [UInt64], m: [UInt64], t: UInt64, f: Bool) {
     var v = [UInt64](repeating: 0, count: 16)
+    defer {
+      v.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
+    }
     for i in 0..<8 {
       v[i] = h[i]
       v[i + 8] = iv[i]
