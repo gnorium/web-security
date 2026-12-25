@@ -95,7 +95,7 @@ public struct AuthenticationPayload: JWTPayload, Codable, Sendable {
 /// Authenticator for signing and verifying JWTs.
 public struct JWTAuthenticator: Sendable {
   public static let minimumSecretBytes = 32
-  /// Maximum accepted UTF-8 byte count for an encoded JWT prior to parsing.
+  /// Maximum UTF-8 byte count for an encoded JWT when signing or verifying.
   public static let maxTokenBytes = 16 * 1024
 
   private let keys: JWTKeyCollection
@@ -148,12 +148,20 @@ public struct JWTAuthenticator: Sendable {
       issuedAt: now,
       tokenID: tokenID
     )
-    return try await keys.sign(payload)
+    return try await signChecked(payload)
   }
 
   /// Sign a caller-defined `JWTPayload`.
   public func sign<Payload: JWTPayload>(_ payload: Payload) async throws -> String {
-    try await keys.sign(payload)
+    try await signChecked(payload)
+  }
+
+  private func signChecked<Payload: JWTPayload>(_ payload: Payload) async throws -> String {
+    let token = try await keys.sign(payload)
+    guard token.utf8.count <= Self.maxTokenBytes else {
+      throw JWTAuthenticatorError.tokenTooLarge
+    }
+    return token
   }
 
   /// Verify a standard `AuthenticationPayload` token and enforce exact expected

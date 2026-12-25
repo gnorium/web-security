@@ -125,6 +125,10 @@ public struct OIDCProvider: Sendable {
   /// Generate the authorization URL for the provider with mandatory CSRF `state`,
   /// OIDC `nonce`, and PKCE S256 `codeChallenge`.
   ///
+  /// `codeChallenge` must be a canonical 43-character unpadded Base64URL SHA-256
+  /// digest (`Self.isValidS256CodeChallenge(_:)`), matching the emitted
+  /// `code_challenge_method=S256`.
+  ///
   /// All query parameters are percent-encoded using RFC 3986 unreserved characters
   /// only (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`), so `+` is encoded as `%2B`
   /// and reserved delimiters cannot be misinterpreted by form-style query parsers.
@@ -136,8 +140,7 @@ public struct OIDCProvider: Sendable {
     let config = try configurationResult.get()
     guard Self.isValidOpaqueParameter(state, maxBytes: Self.maxStateBytes),
       Self.isValidOpaqueParameter(nonce, maxBytes: Self.maxNonceBytes),
-      Self.isValidBase64URLToken(codeChallenge),
-      codeChallenge.utf8.count <= Self.maxCodeChallengeBytes
+      Self.isValidS256CodeChallenge(codeChallenge)
     else {
       throw OIDCProviderError.invalidParameter
     }
