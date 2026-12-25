@@ -1,6 +1,10 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+let serverPlatforms: [Platform] = [
+  .macOS, .linux, .windows, .iOS, .tvOS, .watchOS, .visionOS,
+]
+
 let package = Package(
   name: "web-security",
   platforms: [
@@ -24,9 +28,7 @@ let package = Package(
         .product(name: "CryptoExtras", package: "swift-crypto"),
       ],
       swiftSettings: [
-        .enableExperimentalFeature("Embedded", .when(platforms: [.wasi])),
-        .define("CLIENT", .when(platforms: [.wasi])),
-        .define("SERVER", .when(platforms: [.macOS, .linux, .windows])),
+        .define("SERVER", .when(platforms: serverPlatforms)),
       ]),
     .target(
       name: "WebSecurity",
@@ -36,9 +38,7 @@ let package = Package(
         .product(name: "JWTKit", package: "jwt-kit"),
       ],
       swiftSettings: [
-        .enableExperimentalFeature("Embedded", .when(platforms: [.wasi])),
-        .define("CLIENT", .when(platforms: [.wasi])),
-        .define("SERVER", .when(platforms: [.macOS, .linux, .windows])),
+        .define("SERVER", .when(platforms: serverPlatforms)),
       ]),
     .testTarget(
       name: "WebSecurityTests",
