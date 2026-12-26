@@ -208,14 +208,21 @@ public struct TOTPAuthenticator: Sendable {
   /// Generates a validated `otpauth://totp/...` provisioning URI using the exact
   /// same configuration (`digits`, integral `period`, `algorithm`) as code
   /// generation and verification.
+  ///
+  /// Both `issuer` and `accountName` are validated against the Google
+  /// Authenticator Key URI label grammar before percent-encoding: each must be
+  /// non-empty, not purely whitespace, within `maxLabelBytes` UTF-8 bytes, free
+  /// of control characters, and free of both literal (`:`) and pre-encoded
+  /// (`%3A`/`%3a`) colons so label boundaries remain unambiguous for all
+  /// conforming consumers.
   public func provisioningURI(
     secret: String,
     accountName: String,
     issuer: String
   ) throws -> String {
     let config = try configurationResult.get()
-    guard !accountName.isEmpty, accountName.utf8.count <= Self.maxLabelBytes,
-      !issuer.isEmpty, issuer.utf8.count <= Self.maxLabelBytes
+    guard Self.isValidProvisioningLabelComponent(issuer),
+      Self.isValidProvisioningLabelComponent(accountName)
     else {
       throw TOTPError.invalidLabel
     }
@@ -250,6 +257,39 @@ public struct TOTPAuthenticator: Sendable {
   private static let base32Alphabet: [UInt8] = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".utf8)
   private static let recoveryAlphabet: [UInt8] = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789".utf8)
   private static let hexAlphabet: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+  private static func isValidProvisioningLabelComponent(_ raw: String) -> Bool {
+    let utf8 = raw.utf8
+    guard !utf8.isEmpty, utf8.count <= Self.maxLabelBytes else {
+      return false
+    }
+    guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return false
+    }
+    for scalar in raw.unicodeScalars {
+      let value = scalar.value
+      if value < 0x20 || value == 0x7F
+        || (value >= 0x80 && value <= 0x9F)
+        || value == 0x2028 || value == 0x2029
+      {
+        return false
+      }
+    }
+    let bytes = Array(utf8)
+    for index in bytes.indices {
+      let byte = bytes[index]
+      if byte == 0x3A {  // ':'
+        return false
+      }
+      if byte == 0x25, index + 2 < bytes.count,
+        bytes[index + 1] == 0x33,  // '3'
+        bytes[index + 2] == 0x41 || bytes[index + 2] == 0x61  // 'A' or 'a'
+      {
+        return false
+      }
+    }
+    return true
+  }
 
   private static func percentEncodeComponent(_ raw: String) -> String {
     var out: [UInt8] = []
