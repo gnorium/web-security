@@ -5,9 +5,9 @@ import XCTest
 
 @testable import WebSecurity
 
-final class Wave21AuthContractTests: XCTestCase {
+final class AuthContractTests: XCTestCase {
 
-  // MARK: - #33: OIDC S256 Code Challenge Validation Parity
+  // MARK: - OIDC S256 Code Challenge Validation Parity
 
   func testOIDCAuthorizationURLAcceptsValidCanonicalS256Challenges() throws {
     let google = try OIDCProvider.validated(
@@ -127,7 +127,7 @@ final class Wave21AuthContractTests: XCTestCase {
     }
   }
 
-  // MARK: - #34: JWT Signing Size Bound Across Both Overloads
+  // MARK: - JWT Signing Size Bound Across Both Overloads
 
   private struct BoundedCustomPayload: JWTPayload, Codable, Sendable {
     let sub: SubjectClaim

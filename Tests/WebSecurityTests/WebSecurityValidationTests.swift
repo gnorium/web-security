@@ -5,9 +5,9 @@ import XCTest
 
 @testable import WebSecurity
 
-final class AstraWebSecurityAuditTests: XCTestCase {
+final class WebSecurityValidationTests: XCTestCase {
 
-  // MARK: - P1-07: TOTP Configuration Parity, Bounds, and Canonical RFC 4648 Base32
+  // MARK: - TOTP Configuration Parity, Bounds, and Canonical RFC 4648 Base32
 
   func testTOTPValidatedConfigurationAndEnrollmentVerificationParity() throws {
     let secret = "JBSWY3DPEHPK3PXP"
@@ -225,7 +225,7 @@ final class AstraWebSecurityAuditTests: XCTestCase {
     }
   }
 
-  // MARK: - P2-01: Pre-Allocation UTF-8 Byte Bounds and Window / Count Caps
+  // MARK: - Pre-Allocation UTF-8 Byte Bounds and Window / Count Caps
 
   func testTOTPInputSizeWindowAndRecoveryCodeBounds() throws {
     let auth = TOTPAuthenticator()
@@ -365,7 +365,7 @@ final class AstraWebSecurityAuditTests: XCTestCase {
     }
   }
 
-  // MARK: - P2-02: OIDC Configuration Validation and Form-Safe Query Encoding
+  // MARK: - OIDC Configuration Validation and Form-Safe Query Encoding
 
   func testOIDCProviderConfigurationValidationAndFormSafeQueryEncoding() throws {
     // Invalid clientID or redirectUri rejected both by validated factory and by authorizationURL.
@@ -463,7 +463,7 @@ final class AstraWebSecurityAuditTests: XCTestCase {
     XCTAssertTrue(appleURL.contains("state=a%2Bb"), appleURL)
   }
 
-  // MARK: - P2-03: JWT Subject, Timestamp Consistency, and Policy Separation
+  // MARK: - JWT Subject, Timestamp Consistency, and Policy Separation
 
   private struct CustomSessionPayload: JWTPayload, Codable, Sendable {
     let sub: SubjectClaim
@@ -683,7 +683,7 @@ final class AstraWebSecurityAuditTests: XCTestCase {
     }
   }
 
-  // MARK: - P2-04: Centralized Constant-Time Comparison
+  // MARK: - Centralized Constant-Time Comparison
 
   func testConstantTimeComparisonSemantics() {
     XCTAssertTrue(ConstantTimeComparison.equal([UInt8](), [UInt8]()))

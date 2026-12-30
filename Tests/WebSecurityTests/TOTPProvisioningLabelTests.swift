@@ -3,7 +3,7 @@ import XCTest
 
 @testable import WebSecurity
 
-final class Wave50TOTPProvisioningLabelTests: XCTestCase {
+final class TOTPProvisioningLabelTests: XCTestCase {
   private let validSecret = "JBSWY3DPEHPK3PXP"
 
   func testProvisioningURIRejectsLiteralAndEncodedColonsInIssuerAndAccount() {
