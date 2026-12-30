@@ -379,6 +379,14 @@ final class WebSecurityValidationTests: XCTestCase {
       ("cid", "javascript:alert(1)"),
       ("cid", "https://gnorium.com/auth/google/callback#frag"),
       ("cid", "https://"),
+      ("cid", "http://attacker@localhost/cb"),
+      ("cid", "http://user:pass@localhost:8080/cb"),
+      ("cid", "https://user:pass@gnorium.com/cb"),
+      ("cid", "https://@gnorium.com/cb"),
+      ("cid", "https://:secret@gnorium.com/cb"),
+      ("cid", "https://evil.com\\@gnorium.com/cb"),
+      ("cid", "https://gnorium.com/auth\\callback"),
+      ("cid", "http://localhost\\evil.com/cb"),
     ]
     for (clientID, redirectURI) in badConfigs {
       XCTAssertThrowsError(

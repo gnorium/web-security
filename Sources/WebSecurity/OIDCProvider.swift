@@ -43,10 +43,12 @@ public struct OIDCProvider: Sendable {
     private static func isValidRedirectURI(_ value: String) -> Bool {
       let utf8 = value.utf8
       guard !utf8.isEmpty, utf8.count <= OIDCProvider.maxRedirectURIBytes else { return false }
-      guard !utf8.contains(where: { $0 <= 0x20 || $0 == 0x7F }) else { return false }
+      guard !utf8.contains(where: { $0 <= 0x20 || $0 == 0x7F || $0 == 0x5C }) else { return false }
       guard let components = URLComponents(string: value),
         let scheme = components.scheme?.lowercased(),
         let host = components.host, !host.isEmpty,
+        components.user == nil,
+        components.password == nil,
         components.fragment == nil
       else {
         return false
