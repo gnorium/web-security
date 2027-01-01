@@ -15,13 +15,16 @@ public enum JWTAuthenticatorError: Error, Sendable, Equatable {
 ///
 /// Enforces non-empty `sub`, `iss`, `aud`, and `jti` claims along with
 /// timestamp consistency (`iat <= nbf < exp`, `iat <= now + maximumIssuedAtSkew`,
-/// `nbf <= now < exp`). Callers verifying this payload type should use
-/// `JWTAuthenticator.verifyAuthenticationToken(_:expectedIssuer:expectedAudience:)`
-/// (or `verify(_:expectedIssuer:expectedAudience:)`) so expected issuer and
-/// audience values are enforced with exact identifier matching.
+/// `nbf <= now + maximumNotBeforeSkew`, `now < exp`). Callers verifying this
+/// payload type must use
+/// `JWTAuthenticator.verifyAuthenticationToken(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:)`
+/// (or `verify(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:)`) so
+/// expected issuer and audience values are enforced with exact identifier matching.
 public struct AuthenticationPayload: JWTPayload, Codable, Sendable {
   /// Maximum future clock skew tolerated on `iat` when verifying timestamp consistency.
   public static let maximumIssuedAtSkew: TimeInterval = 60
+  /// Maximum future clock skew tolerated on `nbf` when verifying token activation.
+  public static let maximumNotBeforeSkew: TimeInterval = 5
 
   public let sub: SubjectClaim
   public let iss: IssuerClaim
@@ -74,7 +77,7 @@ public struct AuthenticationPayload: JWTPayload, Codable, Sendable {
     }
   }
 
-  private func verifyTimestamps(currentDate: Date) throws {
+  internal func verifyTimestamps(currentDate: Date) throws {
     let iatSeconds = iat.value.timeIntervalSince1970
     let nbfSeconds = nbf.value.timeIntervalSince1970
     let expSeconds = exp.value.timeIntervalSince1970
@@ -87,7 +90,9 @@ public struct AuthenticationPayload: JWTPayload, Codable, Sendable {
     guard iat.value <= currentDate.addingTimeInterval(Self.maximumIssuedAtSkew) else {
       throw JWTAuthenticatorError.invalidTimestamps
     }
-    try nbf.verifyNotBefore(currentDate: currentDate)
+    guard nbf.value <= currentDate.addingTimeInterval(Self.maximumNotBeforeSkew) else {
+      throw JWTAuthenticatorError.invalidTimestamps
+    }
     try exp.verifyNotExpired(currentDate: currentDate)
   }
 }
@@ -167,10 +172,17 @@ public struct JWTAuthenticator: Sendable {
   /// Verify a standard `AuthenticationPayload` token and enforce exact expected
   /// issuer and audience claims in addition to signature, subject, token ID,
   /// and timestamp consistency checks.
+  ///
+  /// By default (`trustedAdditionalAudiences` empty), `aud` must match
+  /// `[expectedAudience]` exactly. When `trustedAdditionalAudiences` is
+  /// non-empty, `aud` must contain `expectedAudience` and every audience entry
+  /// must be either `expectedAudience` or a member of
+  /// `trustedAdditionalAudiences`.
   public func verifyAuthenticationToken(
     _ token: String,
     expectedIssuer: String,
-    expectedAudience: String
+    expectedAudience: String,
+    trustedAdditionalAudiences: Set<String> = []
   ) async throws -> AuthenticationPayload {
     guard token.utf8.count <= Self.maxTokenBytes else {
       throw JWTAuthenticatorError.tokenTooLarge
@@ -181,47 +193,103 @@ public struct JWTAuthenticator: Sendable {
     guard !expectedAudience.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       throw JWTAuthenticatorError.invalidAudience
     }
+    guard
+      trustedAdditionalAudiences.allSatisfy({
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      })
+    else {
+      throw JWTAuthenticatorError.invalidAudience
+    }
     let payload = try await keys.verify(token, as: AuthenticationPayload.self)
     guard payload.iss.value == expectedIssuer else {
       throw JWTAuthenticatorError.invalidIssuer
     }
-    guard payload.aud.value.contains(expectedAudience) else {
-      throw JWTAuthenticatorError.invalidAudience
+    if trustedAdditionalAudiences.isEmpty {
+      guard payload.aud.value == [expectedAudience] else {
+        throw JWTAuthenticatorError.invalidAudience
+      }
+    } else {
+      let allowedAudiences = trustedAdditionalAudiences.union([expectedAudience])
+      guard payload.aud.value.contains(expectedAudience),
+        payload.aud.value.allSatisfy({ allowedAudiences.contains($0) })
+      else {
+        throw JWTAuthenticatorError.invalidAudience
+      }
     }
     return payload
   }
 
   /// Verify a standard `AuthenticationPayload` token and enforce expected
   /// issuer and audience claims. Equivalent to
-  /// `verifyAuthenticationToken(_:expectedIssuer:expectedAudience:)`.
+  /// `verifyAuthenticationToken(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:)`.
   public func verify(
     _ token: String,
     expectedIssuer: String,
-    expectedAudience: String
+    expectedAudience: String,
+    trustedAdditionalAudiences: Set<String> = []
   ) async throws -> AuthenticationPayload {
     try await verifyAuthenticationToken(
-      token, expectedIssuer: expectedIssuer, expectedAudience: expectedAudience)
+      token,
+      expectedIssuer: expectedIssuer,
+      expectedAudience: expectedAudience,
+      trustedAdditionalAudiences: trustedAdditionalAudiences
+    )
+  }
+
+  /// Disallowed for `AuthenticationPayload`: issuer and audience policy must be
+  /// enforced through
+  /// `verifyAuthenticationToken(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:)`.
+  @available(
+    *, unavailable,
+    message:
+      "Use verifyAuthenticationToken(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:) to verify AuthenticationPayload."
+  )
+  public func verifyCustomPayload(
+    _ token: String,
+    as type: AuthenticationPayload.Type
+  ) async throws -> AuthenticationPayload {
+    throw JWTAuthenticatorError.invalidAudience
   }
 
   /// Verify a token decoded as a caller-defined `JWTPayload`.
   ///
   /// Claim verification policy (such as issuer, audience, or session checks)
-  /// is delegated to `Payload.verify(using:)` and the caller. For
-  /// `AuthenticationPayload`, prefer
-  /// `verifyAuthenticationToken(_:expectedIssuer:expectedAudience:)`.
+  /// is delegated to `Payload.verify(using:)` and the caller. Calling this
+  /// method with `AuthenticationPayload.self` is rejected at both compile time
+  /// and runtime; use
+  /// `verifyAuthenticationToken(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:)`.
   public func verifyCustomPayload<Payload: JWTPayload>(
     _ token: String,
     as type: Payload.Type
   ) async throws -> Payload {
+    if type == AuthenticationPayload.self {
+      throw JWTAuthenticatorError.invalidAudience
+    }
     guard token.utf8.count <= Self.maxTokenBytes else {
       throw JWTAuthenticatorError.tokenTooLarge
     }
     return try await keys.verify(token, as: type)
   }
 
+  /// Disallowed for `AuthenticationPayload`: issuer and audience policy must be
+  /// enforced through
+  /// `verify(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:)`.
+  @available(
+    *, unavailable,
+    message:
+      "Use verify(_:expectedIssuer:expectedAudience:trustedAdditionalAudiences:) to verify AuthenticationPayload."
+  )
+  public func verify(
+    _ token: String,
+    as type: AuthenticationPayload.Type
+  ) async throws -> AuthenticationPayload {
+    throw JWTAuthenticatorError.invalidAudience
+  }
+
   /// Verify a token decoded as a caller-defined `JWTPayload`, delegating claim
   /// policy to `Payload.verify(using:)`. Equivalent to
-  /// `verifyCustomPayload(_:as:)`.
+  /// `verifyCustomPayload(_:as:)`. Calling this method with
+  /// `AuthenticationPayload.self` is rejected at both compile time and runtime.
   public func verify<Payload: JWTPayload>(_ token: String, as type: Payload.Type) async throws
     -> Payload
   {

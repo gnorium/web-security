@@ -88,6 +88,8 @@ public struct TOTPAuthenticator: Sendable {
     }
   }
 
+  /// Minimum decoded byte count for a TOTP shared secret (80 bits, RFC 4226 §4 floor).
+  public static let minimumSecretBytes = 10
   /// Maximum accepted UTF-8 byte count for a Base32-encoded TOTP secret input
   /// before normalization or decoding.
   public static let maxSecretInputBytes = 1024
@@ -157,16 +159,17 @@ public struct TOTPAuthenticator: Sendable {
     guard let counter = Self.timeCounter(at: date, period: config.period) else {
       throw TOTPError.invalidConfiguration
     }
-    guard let secretData = Self.base32Decode(secret) else {
+    guard let secretData = Self.decodeSecret(secret) else {
       throw TOTPError.invalidSecret
     }
     return Self.generateCode(
       key: SymmetricKey(data: secretData), counter: counter, configuration: config)
   }
 
-  /// Verify a TOTP code with time window tolerance, returning the matched
+  /// Verify a TOTP code with time window tolerance, returning the highest matched
   /// counter step on success so callers can enforce RFC 6238 §5.2 monotonic
-  /// single-use replay rejection across step boundaries.
+  /// single-use replay rejection across step boundaries without false rejections
+  /// when adjacent steps produce the same code.
   ///
   /// Continues across the full configured window (`-window...window`) rather
   /// than returning early on match, using `ConstantTimeComparison.equal` for
@@ -179,7 +182,7 @@ public struct TOTPAuthenticator: Sendable {
     guard secret.utf8.count > 0, secret.utf8.count <= Self.maxSecretInputBytes else { return nil }
     guard let config = try? configurationResult.get(),
       let currentCounter = Self.timeCounter(at: date, period: config.period),
-      let secretData = Self.base32Decode(secret)
+      let secretData = Self.decodeSecret(secret)
     else {
       return nil
     }
@@ -191,7 +194,7 @@ public struct TOTPAuthenticator: Sendable {
       guard !overflowed, counter >= 0 else { continue }
       let generatedCode = Self.generateCode(key: key, counter: counter, configuration: config)
       let expectedBytes = Array(generatedCode.utf8)
-      if ConstantTimeComparison.equal(expectedBytes, candidateBytes) && matchedCounter == nil {
+      if ConstantTimeComparison.equal(expectedBytes, candidateBytes) {
         matchedCounter = counter
       }
     }
@@ -226,7 +229,7 @@ public struct TOTPAuthenticator: Sendable {
     else {
       throw TOTPError.invalidLabel
     }
-    guard let secretData = Self.base32Decode(secret) else {
+    guard let secretData = Self.decodeSecret(secret) else {
       throw TOTPError.invalidSecret
     }
     let canonicalSecret = Self.base32Encode(Array(secretData))
@@ -362,6 +365,15 @@ public struct TOTPAuthenticator: Sendable {
       out.append(base32Alphabet[index])
     }
     return String(decoding: out, as: UTF8.self)
+  }
+
+  /// Decodes a TOTP shared secret from canonical RFC 4648 Base32 and enforces
+  /// the minimum cryptographic key length (`minimumSecretBytes`).
+  private static func decodeSecret(_ secret: String) -> Data? {
+    guard let data = base32Decode(secret), data.count >= minimumSecretBytes else {
+      return nil
+    }
+    return data
   }
 
   /// Decodes canonical RFC 4648 Base32, allowing case-insensitive ASCII and

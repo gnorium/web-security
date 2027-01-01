@@ -280,6 +280,112 @@ final class WebSecurityValidationTests: XCTestCase {
     }
   }
 
+  func testTOTPVerifyCodeStepSelectsHighestMatchingCounterOnAdjacentCollision() throws {
+    let auth = TOTPAuthenticator(digits: 6, timeStep: 30, algorithm: "SHA1")
+    let secret = "JBSWY3DPEHPK3PXP"
+
+    // Adjacent counters 3_710_568 and 3_710_569 collide on code "874294" for this secret.
+    let earlierCounter: Int64 = 3_710_568
+    let laterCounter: Int64 = 3_710_569
+    let earlierDate = Date(timeIntervalSince1970: Double(earlierCounter * 30))
+    let laterDate = Date(timeIntervalSince1970: Double(laterCounter * 30))
+
+    let earlierCode = try auth.generateCode(secret: secret, at: earlierDate)
+    let laterCode = try auth.generateCode(secret: secret, at: laterDate)
+    XCTAssertEqual(earlierCode, "874294")
+    XCTAssertEqual(laterCode, "874294")
+
+    // When both colliding steps fall inside `-window...window`, verifyCodeStep retains the highest counter.
+    XCTAssertEqual(
+      auth.verifyCodeStep(laterCode, secret: secret, window: 1, at: laterDate),
+      laterCounter
+    )
+    XCTAssertEqual(
+      auth.verifyCodeStep(earlierCode, secret: secret, window: 1, at: earlierDate),
+      laterCounter
+    )
+
+    // Non-colliding preceding step resolves to its exact counter.
+    let priorCounter: Int64 = 3_710_567
+    let priorDate = Date(timeIntervalSince1970: Double(priorCounter * 30))
+    let priorCode = try auth.generateCode(secret: secret, at: priorDate)
+    XCTAssertNotEqual(priorCode, earlierCode)
+    XCTAssertEqual(
+      auth.verifyCodeStep(priorCode, secret: secret, window: 1, at: earlierDate),
+      priorCounter
+    )
+  }
+
+  func testTOTPRejectsSecretsShorterThanMinimumBytes() throws {
+    XCTAssertEqual(TOTPAuthenticator.minimumSecretBytes, 10)
+    let auth = TOTPAuthenticator()
+    let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+    let nineByteSecret = TOTPAuthenticator.base32Encode(
+      [UInt8](repeating: 0x42, count: TOTPAuthenticator.minimumSecretBytes - 1))
+    let shortSecrets = [
+      "AA==",
+      "AA======",
+      "AA",
+      "MY======",
+      "MZXW6YTBOI",
+      "JBSWY3DPEHPA====",
+      nineByteSecret,
+    ]
+    for shortSecret in shortSecrets {
+      XCTAssertThrowsError(
+        try auth.generateCode(secret: shortSecret, at: fixedDate),
+        "generateCode must reject short secret \(shortSecret)"
+      ) { error in
+        XCTAssertEqual(error as? TOTPError, .invalidSecret)
+      }
+      XCTAssertNil(
+        auth.verifyCodeStep("123456", secret: shortSecret, window: 1, at: fixedDate),
+        "verifyCodeStep must reject short secret \(shortSecret)"
+      )
+      XCTAssertFalse(
+        auth.verifyCode("123456", secret: shortSecret, window: 1, at: fixedDate),
+        "verifyCode must reject short secret \(shortSecret)"
+      )
+      XCTAssertThrowsError(
+        try auth.provisioningURI(
+          secret: shortSecret, accountName: "alice@example.test", issuer: "Gnorium"),
+        "provisioningURI must reject short secret \(shortSecret)"
+      ) { error in
+        XCTAssertEqual(error as? TOTPError, .invalidSecret)
+      }
+      XCTAssertEqual(
+        auth.generateOTPAuthURL(
+          secret: shortSecret, accountName: "alice@example.test", issuer: "Gnorium"),
+        ""
+      )
+    }
+
+    // Exact 10-byte boundary, 12-byte canonical padded, 16-byte, and generated 20-byte secrets succeed.
+    let exactMinSecret = TOTPAuthenticator.base32Encode(
+      [UInt8](repeating: 0x42, count: TOTPAuthenticator.minimumSecretBytes))
+    let sixteenByteSecret = TOTPAuthenticator.base32Encode([UInt8](repeating: 0x24, count: 16))
+    let validSecrets = [
+      "JBSWY3DPEHPK3PXP",
+      exactMinSecret,
+      "JBSWY3DPEHPK3PXPJBSQ====",
+      sixteenByteSecret,
+      auth.generateSecret(),
+    ]
+    for validSecret in validSecrets {
+      let code = try auth.generateCode(secret: validSecret, at: fixedDate)
+      XCTAssertEqual(code.count, 6)
+      XCTAssertEqual(
+        auth.verifyCodeStep(code, secret: validSecret, window: 0, at: fixedDate),
+        Int64(1_700_000_000 / 30)
+      )
+      XCTAssertTrue(auth.verifyCode(code, secret: validSecret, window: 1, at: fixedDate))
+      let uri = try auth.provisioningURI(
+        secret: validSecret, accountName: "alice@example.test", issuer: "Gnorium")
+      XCTAssertTrue(uri.hasPrefix("otpauth://totp/"))
+    }
+  }
+
   func testPasswordHasherPreAllocationBoundsAndCanonicalBase64() {
     let hasher = PasswordHasher(parameters: .interactive)
 
@@ -482,6 +588,246 @@ final class WebSecurityValidationTests: XCTestCase {
 
     func verify(using signer: some JWTAlgorithm) async throws {
       try exp.verifyNotExpired()
+    }
+  }
+
+  private struct MultiAudienceAuthenticationPayload: JWTPayload, Codable, Sendable {
+    let sub: SubjectClaim
+    let iss: IssuerClaim
+    let aud: AudienceClaim
+    let jti: IDClaim
+    let iat: IssuedAtClaim
+    let nbf: NotBeforeClaim
+    let exp: ExpirationClaim
+    let mfaVerified: Bool
+
+    func verify(using signer: some JWTAlgorithm) async throws {}
+  }
+
+  func testJWTNotBeforeInclusiveAndBoundedSkewTolerance() async throws {
+    XCTAssertEqual(AuthenticationPayload.maximumNotBeforeSkew, 5)
+    let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+
+    // Exact nbf == now passes (inclusive RFC 7519 §4.1.5 boundary).
+    let exactNowPayload = AuthenticationPayload(
+      subject: "user-1",
+      issuer: "gnorium",
+      audience: "web",
+      mfaVerified: false,
+      expiration: fixedNow.addingTimeInterval(300),
+      notBefore: fixedNow,
+      issuedAt: fixedNow
+    )
+    XCTAssertNoThrow(try exactNowPayload.verifyTimestamps(currentDate: fixedNow))
+
+    // Future skew within maximumNotBeforeSkew (3s and exact 5s boundary) passes.
+    for allowedOffset in [3.0, AuthenticationPayload.maximumNotBeforeSkew] {
+      let allowedPayload = AuthenticationPayload(
+        subject: "user-1",
+        issuer: "gnorium",
+        audience: "web",
+        mfaVerified: false,
+        expiration: fixedNow.addingTimeInterval(300),
+        notBefore: fixedNow.addingTimeInterval(allowedOffset),
+        issuedAt: fixedNow
+      )
+      XCTAssertNoThrow(
+        try allowedPayload.verifyTimestamps(currentDate: fixedNow),
+        "nbf offset +\(allowedOffset)s should pass"
+      )
+    }
+
+    // Future skew exceeding maximumNotBeforeSkew (5.001s and 10s) fails with invalidTimestamps.
+    for rejectedOffset in [AuthenticationPayload.maximumNotBeforeSkew + 0.001, 10.0] {
+      let rejectedPayload = AuthenticationPayload(
+        subject: "user-1",
+        issuer: "gnorium",
+        audience: "web",
+        mfaVerified: false,
+        expiration: fixedNow.addingTimeInterval(300),
+        notBefore: fixedNow.addingTimeInterval(rejectedOffset),
+        issuedAt: fixedNow
+      )
+      XCTAssertThrowsError(
+        try rejectedPayload.verifyTimestamps(currentDate: fixedNow),
+        "nbf offset +\(rejectedOffset)s must fail"
+      ) { error in
+        XCTAssertEqual(error as? JWTAuthenticatorError, .invalidTimestamps)
+      }
+    }
+
+    // End-to-end sign + verifyAuthenticationToken with live wall clock.
+    let secret = String(repeating: "n", count: JWTAuthenticator.minimumSecretBytes)
+    let auth = try await JWTAuthenticator(secret: secret)
+    let now = Date()
+
+    let immediateToken = try await auth.sign(
+      AuthenticationPayload(
+        subject: "user-now",
+        issuer: "gnorium",
+        audience: "web",
+        mfaVerified: true,
+        expiration: now.addingTimeInterval(300),
+        notBefore: now,
+        issuedAt: now
+      ))
+    let verifiedImmediate = try await auth.verifyAuthenticationToken(
+      immediateToken, expectedIssuer: "gnorium", expectedAudience: "web")
+    XCTAssertEqual(verifiedImmediate.sub.value, "user-now")
+
+    let skewedToken = try await auth.sign(
+      AuthenticationPayload(
+        subject: "user-skew",
+        issuer: "gnorium",
+        audience: "web",
+        mfaVerified: true,
+        expiration: now.addingTimeInterval(300),
+        notBefore: now.addingTimeInterval(3),
+        issuedAt: now
+      ))
+    let verifiedSkewed = try await auth.verifyAuthenticationToken(
+      skewedToken, expectedIssuer: "gnorium", expectedAudience: "web")
+    XCTAssertEqual(verifiedSkewed.sub.value, "user-skew")
+
+    let tooFarFutureToken = try await auth.sign(
+      AuthenticationPayload(
+        subject: "user-future",
+        issuer: "gnorium",
+        audience: "web",
+        mfaVerified: true,
+        expiration: now.addingTimeInterval(300),
+        notBefore: now.addingTimeInterval(10),
+        issuedAt: now
+      ))
+    do {
+      _ = try await auth.verifyAuthenticationToken(
+        tooFarFutureToken, expectedIssuer: "gnorium", expectedAudience: "web")
+      XCTFail("nbf == now + 10s must be rejected")
+    } catch let err as JWTAuthenticatorError {
+      XCTAssertEqual(err, .invalidTimestamps)
+    }
+  }
+
+  func testJWTExactAudiencePolicyAndGenericAuthenticationPayloadGuard() async throws {
+    let secret = String(repeating: "a", count: JWTAuthenticator.minimumSecretBytes)
+    let auth = try await JWTAuthenticator(secret: secret)
+    let now = Date()
+
+    func signWithAudiences(_ audiences: [String]) async throws -> String {
+      try await auth.sign(
+        MultiAudienceAuthenticationPayload(
+          sub: SubjectClaim(value: "user-1"),
+          iss: IssuerClaim(value: "gnorium"),
+          aud: AudienceClaim(value: audiences),
+          jti: IDClaim(value: UUID().uuidString),
+          iat: IssuedAtClaim(value: now),
+          nbf: NotBeforeClaim(value: now),
+          exp: ExpirationClaim(value: now.addingTimeInterval(300)),
+          mfaVerified: true
+        ))
+    }
+
+    // Single exact audience passes by default.
+    let singleAudToken = try await signWithAudiences(["web"])
+    let verifiedSingle = try await auth.verifyAuthenticationToken(
+      singleAudToken, expectedIssuer: "gnorium", expectedAudience: "web")
+    XCTAssertEqual(verifiedSingle.aud.value, ["web"])
+
+    // Extra untrusted audience or duplicate audience is rejected by default.
+    for rejectedAudiences in [["web", "other"], ["other", "web"], ["web", "web"]] {
+      let token = try await signWithAudiences(rejectedAudiences)
+      do {
+        _ = try await auth.verifyAuthenticationToken(
+          token, expectedIssuer: "gnorium", expectedAudience: "web")
+        XCTFail("Expected invalidAudience for \(rejectedAudiences)")
+      } catch let err as JWTAuthenticatorError {
+        XCTAssertEqual(err, .invalidAudience)
+      }
+      do {
+        _ = try await auth.verify(token, expectedIssuer: "gnorium", expectedAudience: "web")
+        XCTFail("Expected invalidAudience via verify alias for \(rejectedAudiences)")
+      } catch let err as JWTAuthenticatorError {
+        XCTAssertEqual(err, .invalidAudience)
+      }
+    }
+
+    // Explicit trustedAdditionalAudiences allows listed sibling audiences while still rejecting extras.
+    let multiTrustedToken = try await signWithAudiences(["web", "mobile"])
+    let verifiedMulti = try await auth.verifyAuthenticationToken(
+      multiTrustedToken,
+      expectedIssuer: "gnorium",
+      expectedAudience: "web",
+      trustedAdditionalAudiences: ["mobile"]
+    )
+    XCTAssertEqual(verifiedMulti.aud.value, ["web", "mobile"])
+    let verifiedMultiAlias = try await auth.verify(
+      multiTrustedToken,
+      expectedIssuer: "gnorium",
+      expectedAudience: "web",
+      trustedAdditionalAudiences: ["mobile"]
+    )
+    XCTAssertEqual(verifiedMultiAlias.aud.value, ["web", "mobile"])
+
+    let extraUntrustedToken = try await signWithAudiences(["web", "mobile", "admin"])
+    do {
+      _ = try await auth.verifyAuthenticationToken(
+        extraUntrustedToken,
+        expectedIssuer: "gnorium",
+        expectedAudience: "web",
+        trustedAdditionalAudiences: ["mobile"]
+      )
+      XCTFail("Untrusted extra audience must be rejected even with trustedAdditionalAudiences")
+    } catch let err as JWTAuthenticatorError {
+      XCTAssertEqual(err, .invalidAudience)
+    }
+
+    // Missing expectedAudience is rejected even when aud is in trustedAdditionalAudiences.
+    let onlyAdditionalToken = try await signWithAudiences(["mobile"])
+    do {
+      _ = try await auth.verifyAuthenticationToken(
+        onlyAdditionalToken,
+        expectedIssuer: "gnorium",
+        expectedAudience: "web",
+        trustedAdditionalAudiences: ["mobile"]
+      )
+      XCTFail("expectedAudience must still be present when trustedAdditionalAudiences is non-empty")
+    } catch let err as JWTAuthenticatorError {
+      XCTAssertEqual(err, .invalidAudience)
+    }
+
+    // Blank entry in trustedAdditionalAudiences is rejected.
+    for badAdditional in [Set([""]), Set(["   "])] {
+      do {
+        _ = try await auth.verifyAuthenticationToken(
+          singleAudToken,
+          expectedIssuer: "gnorium",
+          expectedAudience: "web",
+          trustedAdditionalAudiences: badAdditional
+        )
+        XCTFail("Blank trustedAdditionalAudiences entry must be rejected")
+      } catch let err as JWTAuthenticatorError {
+        XCTAssertEqual(err, .invalidAudience)
+      }
+    }
+
+    // Runtime guard blocks generic callers from bypassing audience policy with AuthenticationPayload.self.
+    func verifyGenericCustom<P: JWTPayload>(_ token: String, as type: P.Type) async throws -> P {
+      try await auth.verifyCustomPayload(token, as: type)
+    }
+    func verifyGenericAlias<P: JWTPayload>(_ token: String, as type: P.Type) async throws -> P {
+      try await auth.verify(token, as: type)
+    }
+    do {
+      _ = try await verifyGenericCustom(singleAudToken, as: AuthenticationPayload.self)
+      XCTFail("verifyCustomPayload(_:as:) must reject AuthenticationPayload.self at runtime")
+    } catch let err as JWTAuthenticatorError {
+      XCTAssertEqual(err, .invalidAudience)
+    }
+    do {
+      _ = try await verifyGenericAlias(singleAudToken, as: AuthenticationPayload.self)
+      XCTFail("verify(_:as:) must reject AuthenticationPayload.self at runtime")
+    } catch let err as JWTAuthenticatorError {
+      XCTAssertEqual(err, .invalidAudience)
     }
   }
 
