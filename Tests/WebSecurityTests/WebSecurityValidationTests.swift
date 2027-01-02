@@ -849,12 +849,15 @@ final class WebSecurityValidationTests: XCTestCase {
     } catch let err as JWTAuthenticatorError {
       XCTAssertEqual(err, .invalidSubject)
     }
-    do {
-      _ = try await auth.sign(
-        subject: "user-1", issuer: "gnorium", audience: "web", expirationInterval: 0)
-      XCTFail("Non-positive expirationInterval must fail on sign")
-    } catch let err as JWTAuthenticatorError {
-      XCTAssertEqual(err, .invalidTimestamps)
+    let badIntervals: [TimeInterval] = [0.0, -60.0, .nan, .infinity, .greatestFiniteMagnitude, 1e-10]
+    for badInterval in badIntervals {
+      do {
+        _ = try await auth.sign(
+          subject: "user-1", issuer: "gnorium", audience: "web", expirationInterval: badInterval)
+        XCTFail("Invalid expirationInterval \(badInterval) must fail on sign")
+      } catch let err as JWTAuthenticatorError {
+        XCTAssertEqual(err, .invalidTimestamps, "Wrong error for expirationInterval \(badInterval)")
+      }
     }
 
     // Verification rejects empty/whitespace subject even when signed directly via generic sign(_:).

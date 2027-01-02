@@ -143,12 +143,16 @@ public struct JWTAuthenticator: Sendable {
       throw JWTAuthenticatorError.invalidTimestamps
     }
     let now = Date()
+    let expiration = now.addingTimeInterval(expirationInterval)
+    guard expiration.timeIntervalSince1970.isFinite, expiration > now else {
+      throw JWTAuthenticatorError.invalidTimestamps
+    }
     let payload = AuthenticationPayload(
       subject: subject,
       issuer: issuer,
       audience: audience,
       mfaVerified: mfaVerified,
-      expiration: now.addingTimeInterval(expirationInterval),
+      expiration: expiration,
       notBefore: now,
       issuedAt: now,
       tokenID: tokenID
